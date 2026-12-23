@@ -1,0 +1,25 @@
+{
+  "schema_version": "1.0",
+  "skill_id": "app.launch",
+  "name": "启动应用",
+  "version": "1.0.0",
+  "kind": "base",
+  "params": [
+    {"name": "app_name", "type": "string", "required": true, "description": "应用名或可执行文件名（如 notepad / explorer）"},
+    {"name": "wait_ready_s", "type": "int", "required": false, "default": 10, "min": 1, "max": 60}
+  ],
+  "preconditions": [],
+  "actions": [
+    {"type": "launch_app", "app_name": "$app_name"},
+    {"type": "wait_window", "title_contains": "$app_name", "timeout_s": "$wait_ready_s"}
+  ],
+  "postconditions": [
+    {"type": "window_exists", "param": "app_name"}
+  ],
+  "recovery": {"retry": {"max": 1, "backoff_s": 2}, "fallback": [], "checkpoint_restore": false},
+  "meta": {
+    "scenes": ["file_management", "office_doc"],
+    "tags": ["app", "launch", "window"],
+    "description": "启动指定应用并等待其主窗口就绪"
+  }
+}

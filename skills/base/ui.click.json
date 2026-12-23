@@ -1,0 +1,25 @@
+{
+  "schema_version": "1.0",
+  "skill_id": "ui.click",
+  "name": "点击元素",
+  "version": "1.0.0",
+  "kind": "base",
+  "params": [
+    {"name": "name", "type": "string", "required": false, "description": "控件 Name（UIA 语义）"},
+    {"name": "control_type", "type": "string", "required": false, "description": "控件类型（如 Button / ListItem）"},
+    {"name": "description", "type": "string", "required": false, "description": "自然语言描述（视觉兜底用）"},
+    {"name": "strategy", "type": "enum", "options": ["uia_first", "vision", "coordinate"], "default": "uia_first"}
+  ],
+  "preconditions": [],
+  "actions": [
+    {"type": "locate", "name": "$name", "control_type": "$control_type", "description": "$description", "strategy": "$strategy"},
+    {"type": "click", "button": "left"}
+  ],
+  "postconditions": [],
+  "recovery": {"retry": {"max": 2, "backoff_s": 1}, "fallback": ["vision", "coordinate"], "checkpoint_restore": true},
+  "meta": {
+    "scenes": ["file_management", "office_doc"],
+    "tags": ["ui", "click"],
+    "description": "点击界面元素：UIA 定位优先，视觉/坐标兜底"
+  }
+}

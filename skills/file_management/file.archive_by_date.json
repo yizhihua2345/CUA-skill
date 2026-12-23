@@ -1,0 +1,46 @@
+{
+  "schema_version": "1.0",
+  "skill_id": "file.archive_by_date",
+  "name": "按日期归档文件夹",
+  "version": "1.2.0",
+  "kind": "composite",
+  "params": [
+    {"name": "source_dir", "type": "path", "required": true, "description": "待归档的源目录"},
+    {"name": "target_dir", "type": "path", "required": true, "description": "归档目标根目录（按 YYYY-MM 建子目录）"},
+    {"name": "date_field", "type": "enum", "options": ["modified", "created"], "default": "modified", "description": "按哪个时间字段归档"},
+    {"name": "max_files", "type": "int", "default": 500, "min": 1, "max": 5000, "description": "单次最多处理文件数"}
+  ],
+  "preconditions": [
+    {"type": "dir_exists", "param": "source_dir"},
+    {"type": "no_modal_dialog"}
+  ],
+  "graph": {
+    "nodes": [
+      {"id": "n1", "skill": "fs.list_dir", "params": {"dir": "$source_dir"}},
+      {"id": "n2", "skill": "fs.group_by_date", "params": {"field": "$date_field"}},
+      {"id": "n3", "skill": "fs.ensure_dir", "params": {"path": "$target_dir/$date"}},
+      {"id": "n4", "skill": "fs.move_file", "params": {"src": "$item.path", "dst": "$target_dir/$date/"}}
+    ],
+    "edges": [
+      {"from": "n1", "to": "n2"},
+      {"from": "n2", "to": "n3"},
+      {"from": "n3", "to": "n4", "loop": true}
+    ],
+    "checkpoints": ["before:n3", "before:n4"]
+  },
+  "postconditions": [
+    {"type": "dir_exists", "param": "target_dir"},
+    {"type": "source_dir_empty_or_reduced", "param": "source_dir"}
+  ],
+  "recovery": {
+    "retry": {"max": 3, "backoff_s": 2},
+    "fallback": ["vision_locate", "coordinate_locate"],
+    "checkpoint_restore": true
+  },
+  "meta": {
+    "scenes": ["file_management"],
+    "tags": ["archive", "date"],
+    "author": "team",
+    "description": "《2-2 接口设计说明书》§3.1 的 SkillNode 复合技能样例：列目录→按日期分组→建目录→循环移动，n3/n4 前存检查点"
+  }
+}

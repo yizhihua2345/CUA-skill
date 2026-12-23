@@ -1,0 +1,25 @@
+{
+  "schema_version": "1.0",
+  "skill_id": "fs.list_dir",
+  "name": "读取目录列表",
+  "version": "1.0.0",
+  "kind": "base",
+  "params": [
+    {"name": "dir", "type": "path", "required": true, "description": "要列举的目录（真实路径或隔离测试目录内相对路径）"},
+    {"name": "recursive", "type": "bool", "required": false, "default": false},
+    {"name": "pattern", "type": "string", "required": false, "default": "*", "description": "glob 过滤（如 *.docx）"}
+  ],
+  "preconditions": [
+    {"type": "dir_exists", "param": "dir"}
+  ],
+  "actions": [
+    {"type": "list_dir", "dir": "$dir", "recursive": "$recursive", "pattern": "$pattern", "output": "items"}
+  ],
+  "postconditions": [],
+  "recovery": {"retry": {"max": 1, "backoff_s": 0.5}, "fallback": [], "checkpoint_restore": false},
+  "meta": {
+    "scenes": ["file_management"],
+    "tags": ["fs", "dir", "list"],
+    "description": "读取目录内文件/子目录信息（名称、大小、修改时间）"
+  }
+}

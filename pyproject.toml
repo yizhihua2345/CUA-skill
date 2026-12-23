@@ -1,0 +1,14 @@
+[project]
+name = "cuaskill"
+version = "0.1.0"
+description = "CUA-Skill：桌面计算机使用智能体技能库（Python 侧：感知 / 评测 / 部署）"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"

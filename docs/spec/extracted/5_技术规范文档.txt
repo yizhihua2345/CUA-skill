@@ -1,0 +1,325 @@
+# 5. 技术规范文档
+
+CUA-Skill：桌面计算机使用智能体技能库
+
+技术规范文档（Technical Specification）
+
+| 项目要素 | 内容 |
+| --- | --- |
+| 文档编号 | TPS-CUASKILL-001 |
+| 文档版本 | V1.0 |
+| 编制角色 | 架构师 + 后端工程师 |
+| 编制日期 | 2026年12月24日 |
+| 适用环境 | Windows 标准 VM（教师分发镜像） |
+
+## 1. 技术栈总览
+
+| 层 | 技术 | 版本基线 | 用途 |
+| --- | --- | --- | --- |
+| 语言 | Rust | 1.7x（2021 edition） | 技能运行时、状态机、检查点、MCP 服务器 |
+| 语言 | Python | 3.11+ | 感知适配、视觉调用、评测脚本、部署脚本 |
+| 界面感知 | Windows UI Automation（COM） | 系统自带 | 可访问性树与元素操作 |
+| Python UIA 绑定 | uiautomation（或 comtypes 封装） | 最新稳定版 | Python 侧树获取与元素操作 |
+| 视觉模型 | Qwen-VL 量化（int4） via Ollama | qwen2.5-vl-7b-int4 | 视觉兜底理解 |
+| 模型服务 | Ollama OpenAI 兼容 API | 本地 11434 | 聊天补全端点 |
+| 工具协议 | MCP（stdio 传输） | 2026 规范基线 | 桌面控制服务器 |
+| Rust MCP | rmcp（或自实现 stdio JSON-RPC） | 最新稳定 | 服务器框架 |
+| 可观测 | OpenTelemetry | Python sdk / Rust tracing-opentelemetry | 全链路追踪 |
+| 存储 | SQLite | 3.4x（WAL） | 技能/任务/执行/评测/预算 |
+| 向量检索 | SQLite embeddings 表 + 余弦相似度 | 自实现 | 技能检索 |
+| 序列化 | serde（Rust）/ pydantic 或 jsonschema（Python） | 最新 | JSON 模式校验 |
+| 测试 | pytest（Python）、cargo test（Rust）、MCP 一致性冒烟脚本 | — | 单元/集成/协议测试 |
+
+## 2. 语言与工程规范
+
+### 2.1 Rust 侧
+
+• Edition 2021；模块划分：`skills/`（模式与注册）、`runtime/`（状态机与执行）、`checkpoint/`、`mcp/`、`observe/`。
+
+• 异步运行时 tokio（1.x）；错误处理用 thiserror 定义错误枚举，映射到统一错误信封；日志用 tracing，span 命名遵循 2-2 §9 规范。
+
+• 命名：模块 snake_case；类型 PascalCase；错误码常量大写（对应错误码总表）。
+
+• 依赖白名单：tokio、serde、serde_json、rusqlite（bundled）、tracing、tracing-opentelemetry、thiserror、rmcp；新增依赖须入台账说明理由。
+
+• 构建：`cargo build --release`；测试：`cargo test`；代码格式化 rustfmt 强制。
+
+### 2.2 Python 侧
+
+• 版本 3.11+；虚拟环境随部署脚本创建（requirements 锁定版本）。
+
+• 模块划分：`perception/`（screenshot、uia、locator、vision、state）、`eval/`（runner、metrics、archive）、`deploy/`（脚本）。
+
+• 类型注解全覆盖（mypy strict 目标）；异常定义感知层异常基类 PerceptionError（带错误码属性）。
+
+• 依赖白名单：uiautomation、requests（或 httpx）、pydantic、opentelemetry-sdk、opentelemetry-exporter-otlp（可选）、pytest。
+
+• 代码风格：ruff + black；docstring 中文，公共函数注明输入输出模式版本。
+
+### 2.3 通用规范
+
+• 所有 JSON 消息带 `schema_version`；时间戳 ISO 8601（Asia/Shanghai）；ID 命名 task_id/execution_id/node_id/skill_id/trace_id 全局一致。
+
+• 日志脱敏：路径按配置脱敏；不记录凭据与截图内容本身（只记路径）。
+
+• 配置注入：环境变量/配置文件（test_dir、ollama 端点、视觉预算、云 API 密钥可选），不落盘敏感值。
+
+## 3. 技能节点格式规范（实现细则）
+
+技能 JSON 完整模式见 2-2 §3.1，实现约束如下：
+
+• 参数类型仅允许：path、int、enum、string、bool；path 参数必须位于配置的 test_dir 之下（部署时校验，越界拒绝）。
+
+• 条件表达式子集：dir_exists、file_exists、no_modal_dialog、window_focused、element_present、source_dir_reduced；表达式解析器手写递归下降（不用 eval）。
+
+• 循环节点约束：loop 节点必须有明确终止条件与最大迭代数（默认 500，对应 max_files 上限）。
+
+• 检查点声明：`before:<node>` 形式；复合技能至少 2 个检查点（首节点前与关键写操作前）。
+
+• 版本规则：语义化版本；破坏性模式变更升主版本并保留旧版适配器一个评测周期。
+
+• 校验实现：Rust 侧 serde 结构 + 手写语义校验（参数引用存在性、循环可达性、检查点位置）；Python 侧 jsonschema 做入口预校验，双层校验防错位。
+
+示例（基础技能 fs.move_file）：
+
+{
+
+"schema_version": "1.0",
+
+"skill_id": "fs.move_file",
+
+"version": "1.0.0",
+
+"kind": "base",
+
+"params": [
+
+{"name": "src", "type": "path", "required": true},
+
+{"name": "dst", "type": "path", "required": true},
+
+{"name": "overwrite", "type": "bool", "default": false}
+
+],
+
+"preconditions": [{"type": "file_exists", "param": "src"}],
+
+"actions": [
+
+{"type": "ensure_parent", "param": "dst"},
+
+{"type": "move", "src": "$src", "dst": "$dst", "overwrite": "$overwrite"}
+
+],
+
+"postconditions": [{"type": "file_exists", "param": "dst"}],
+
+"recovery": {"retry": {"max": 2, "backoff_s": 1}, "checkpoint_restore": false},
+
+"meta": {"scenes": ["file_management"], "tags": ["fs", "move"]}
+
+}
+
+## 4. MCP 服务器实现规范
+
+• 传输：stdio；进程由部署脚本以子进程启动；消息为换行分隔 JSON（MCP 基线传输约定）。
+
+• 握手：initialize 返回 capabilities（tools/resources）与 serverInfo（name=cuaskill-desktop, version）。
+
+• 工具实现映射表：
+
+| MCP 工具 | 内部映射 | 说明 |
+| --- | --- | --- |
+| click | LocatorService.locate + UIA Invoke | 定位失败走兜底链 |
+| type_text | UIA ValuePattern | 输入前状态复核（input_enabled） |
+| launch_app | 进程启动 + 窗口就绪等待 | wait_ready_s 默认 10 |
+| read_tree | AccessibilityService.get_tree | max_depth 默认 6 |
+| capture_screen | ScreenshotService.capture | 任务内序号编号 |
+| organize_folder | skill_run(file.archive_by_date) | 复合技能入口 |
+| skill_list | SkillRegistry 查询 | scene/kind 过滤 |
+| skill_run | SkillInstantiator + Executor | 通用执行入口 |
+
+• 错误映射：内部错误码 → MCP isError + content 文本；BUDGET_EXHAUSTED / INVALID_ARGUMENTS / TOOL_NOT_FOUND 为会话级错误。
+
+• 一致性冒烟：脚本覆盖 initialize → tools/list（8 工具齐全）→ 每工具一次合法调用 + 一次非法参数调用（验证错误信封）。
+
+## 5. UIA 封装实现规范
+
+• COM 线程模型：Python 侧 UIA 调用在 STA 线程；Rust 侧 windows crate 调用经专用线程 + 消息通道。
+
+• 重试包装：COM 瞬时错误（RPC_E_CALL_REJECTED 等）重试 2 次，退避 0.5s/1s；仍失败上抛 UIA_COM_ERROR。
+
+• 树获取：lazy 展开（FindFirst/FindNext 按路径下钻），max_depth=6；截断置 truncated=true；节点路径格式 `hwnd/childIndex/...`。
+
+• 定位查询语法：{name 精确/包含, control_type, container 路径约束}；歧义匹配返回候选（AMBIGUOUS_MATCH）交上层选择。
+
+• 状态复核：动作前后各做一次轻量状态检查（焦点元素 + 弹窗标签），检出偏离即事件上报。
+
+## 6. 视觉模型调用规范
+
+• 端点：`http://127.0.0.1:11434/v1/chat/completions`；模型 `qwen2.5-vl-7b-int4`；请求含 base64 图像与模板提示词。
+
+• 提示词模板（版本化文件 prompts/locate_vX.txt）：界面截图 + 定位意图 + 输出 JSON 约束（candidates 数组：label/bbox/confidence）。
+
+• 超时 15 秒；超时/解析失败 → VISION_TIMEOUT → 坐标兜底。
+
+• 预算：每任务视觉调用≤4 次；budget_ledger 计数（kind=vision_local/vision_cloud/tokens）；云备份启用条件：本地超时率>30% 且预算未耗尽；云支出上限由 D3 实测确定（≤500 元）。
+
+• 输出解析：JSON 抽取失败重试 1 次（温度 0）；置信度<0.6 的候选不直接执行，转状态复核。
+
+## 7. 评测实现规范
+
+• 任务集格式：tasks JSON（scene、min_steps、description、expect_json 判定规则）；D7 冻结后触发器拒改。
+
+• 判定规则子集：dir_exists、file_count、file_pattern、file_content_contains、ui_state_tag；判定脚本纯函数化，可单测。
+
+• 失败注入：注入器支持 dialog_open（弹出确认框）、window_close、element_hide 三类；注入事件与恢复路径一一对应记录。
+
+• 统计口径：成功率=ok 任务/总任务；长时序完成率=min_steps≥8 子集；恢复成功率=恢复后完成数/注入失败事件数；定位统计按 method 分组；复用次数跨 task_id 去重。
+
+• 报告生成：metrics_snapshots.metric_json → Markdown 报告（含分子/分母、三轮对比、失败分类表）。
+
+## 8. 构建、运行与部署命令规范
+
+# 环境检查与初始化（部署脚本）
+
+python deploy/bootstrap.py --check        # Python/Rust/依赖/Ollama 存活检查
+
+python deploy/bootstrap.py --init-db      # 初始化 cuaskill.db（WAL、foreign_keys）
+
+python deploy/bootstrap.py --import       # 导入技能与任务集
+
+cargo build --release                     # 构建 Rust 运行时与 MCP 服务器
+
+# 运行
+
+cargo run --release -- mcp serve          # 启动 MCP 服务器（stdio）
+
+python -m eval.runner --set default --round 1   # 第 1 轮评测
+
+python -m eval.metrics --run <run_id>     # 指标报告
+
+# 复现（干净 VM）
+
+powershell deploy/repro.ps1               # 一键：检查→初始化→导入→冒烟→评测抽样
+
+退出码约定：0 成功；2 环境缺项；3 数据校验失败；4 预算耗尽；5 评测中断（可续跑）。
+
+## 9. 测试规范
+
+• 单元测试：模式校验（合法/非法样例全集）、条件表达式解析、决策纯函数（五种偏离类型 × 重试耗尽路径）、判定规则函数。
+
+• 集成测试：最小链路（截图→树→定位→点击）；技能注册事务（重复版本拒绝）；检查点保存/回退；MCP 冒烟（8 工具 + 错误信封）。
+
+• 评测测试：任务集冻结触发器；三轮评测可续跑；统计视图口径与脚本一致。
+
+• 回归：接口冻结后任何改动须跑 2-2 §13 一致性测试全集；文档与模式版本同步更新。
+
+• 覆盖目标：Rust 核心模块（状态机、校验、决策）行覆盖≥70%；Python 判定与统计≥70%；MCP 协议路径 100% 冒烟。
+
+## 10. 可观测实现规范
+
+• Span 命名与属性键遵循 2-2 §9；双语言 SDK 配置统一（service.name=cuaskill，resource 属性含 vm_snapshot 标识）。
+
+• 事件双写：node_events 表 + OTel span，trace_id 关联；抽查 10 个任务验证一一对应（联调测试项）。
+
+• 导出：本地 JSON（评测与报告用）默认开启；OTLP 收集器可选（配置开关）；日志按 task_id 过滤、路径脱敏。
+
+## 11. 依赖与版本冻结清单
+
+| 依赖 | 版本基线 | 冻结说明 |
+| --- | --- | --- |
+| Rust toolchain | 1.7x | D1 冻结，复现环境同版本 |
+| Python | 3.11.x | requirements 锁定 |
+| uiautomation / comtypes | 最新稳定 | 接口变化须重跑 UIA 回归 |
+| Ollama + qwen2.5-vl-7b-int4 | 镜像内预装 | 模型文件校验和入部署检查 |
+| rmcp / MCP 基线 | 最新稳定 | 协议冒烟脚本守护 |
+| SQLite（rusqlite bundled） | 3.4x | 单文件随交付物打包 |
+| OpenTelemetry SDK | 最新稳定 | span 命名规范守护 |
+
+新增或升级依赖：入变更台账，说明理由与影响面（复现、评测口径），D7 后冻结不再升级。
+
+## 12. 安全与合规细则
+
+• 目录隔离：test_dir 由配置注入；所有 path 参数越界拒绝（部署校验 + 运行时二次校验）。
+
+• 最小权限：智能体进程只操作 test_dir 与镜像内指定应用；不触碰系统关键路径与注册表写操作（检查点快照仅读）。
+
+• 凭据管理：云 API 密钥环境变量注入；日志与导出脱敏；budget_ledger 只记计数与金额估算。
+
+• 数据保留：评测期内全保留；失败样本保留至课程结束；交付打包含数据库与样本索引。
+
+文档结束。 本规范给出语言与框架版本基线、编码与工程规范、技能/MCP/UIA/视觉/评测/观测的实现细则、部署命令、测试与依赖冻结清单，作为编码实现的直接依据；完成本规范后方可进入集中联调与验收阶段。
+
+## 13. 目录与文件组织规范
+
+cuaskill/
+
+runtime/            # Rust：技能运行时、状态机、检查点、MCP
+
+src/{skills,runtime,checkpoint,mcp,observe}/
+
+perception/         # Python：截图、UIA、定位、视觉、状态
+
+eval/               # Python：评测运行、统计、失败归档
+
+deploy/             # bootstrap.py / repro.ps1 / requirements
+
+skills/             # 技能 JSON 库（按 scene 分目录）
+
+prompts/            # 视觉提示词模板（版本化）
+
+data/cuaskill.db    # SQLite 单文件
+
+screenshots/        # 截图（按 task_id 分目录）
+
+checkpoints/        # 检查点载荷文件
+
+backups/            # 每轮评测备份
+
+failure_samples/    # 失败样本包
+
+docs/               # 文档套件与评测报告
+
+约束：截图/检查点/失败样本目录均在交付打包范围内按索引保留；test_dir 独立于仓库目录（配置注入），避免污染源码树。
+
+## 14. 错误码实现映射（代码层）
+
+| 错误码 | Rust 侧 | Python 侧 | MCP 暴露 |
+| --- | --- | --- | --- |
+| CAPTURE_FAILED | — | ScreenshotError | isError |
+| WINDOW_NOT_FOUND | WindowError | UiaError 子类 | isError |
+| UIA_COM_ERROR | UiaError | UiaError | isError |
+| ELEMENT_NOT_FOUND | LocateError | LocateError | isError |
+| AMBIGUOUS_MATCH | LocateError(候选) | LocateError(候选) | isError |
+| VISION_TIMEOUT | — | VisionError | isError |
+| VISION_BUDGET_EXHAUSTED | BudgetError | VisionError | isError |
+| INVALID_ARGUMENTS | ValidationError | SchemaError | isError |
+| DUPLICATE_VERSION | RegistryError | — | isError |
+| PLAN_FAILED | PlannerError | — | isError |
+| NODE_TIMEOUT | RuntimeError | — | isError |
+| CHECKPOINT_CONFLICT | CheckpointError | — | isError |
+| BUDGET_EXHAUSTED | BudgetError | — | isError |
+| TOOL_NOT_FOUND | McpError | — | isError |
+
+实现约定：错误码字符串与 2-2 §10 总表逐字一致；任何新增错误码须同步更新总表与本映射表，否则联调测试拒绝合并。
+
+## 15. 规范遵循声明
+
+本规范与《2-1 需求规格说明书》《2-2 接口设计说明书》《2-4 数据库说明书》《4. 系统设计文档》构成完整技术基线：需求编号 ↔ 组件职责 ↔ 实现模块 ↔ 测试项四层可追溯。编码阶段以本规范为准；规范变更走变更台账并升版本号。完成本规范评审后方可进入集中联调与验收阶段。
+
+技术规范文档结束。
+
+## 16. 配置管理与版本规范
+
+• 仓库结构：源码、技能库、提示词模板、评测脚本、文档同仓管理；分支策略为主干开发 + 里程碑标签（M1–M4 各打 tag）。
+
+• 版本对象：代码版本（git tag）、接口模式版本（schema_version）、技能版本（语义化）、任务集版本（set_version）、文档版本（Vx.y）。五者对应关系入台账。
+
+• 冻结纪律：D2 冻结接口与范围；D7 冻结任务集与依赖版本；冻结后仅向后兼容新增。
+
+• 复现一致性：交付包含 requirements 锁定文件、Rust 版本、镜像校验和；repro.ps1 在干净 VM 上重建全部环境并比对差异。
+
+• 评审挂钩：任何版本变更同步更新 2-2/2-4/5 号文档相应章节版本号，否则联调测试拒绝合并。
+
+规范补充结束。

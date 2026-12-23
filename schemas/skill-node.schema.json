@@ -1,0 +1,142 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://cuaskill.local/schemas/skill-node.schema.json",
+  "title": "CUA-Skill SkillNode 技能定义（《2-2》§3.1）",
+  "description": "base 技能提供 actions（原子动作序列）；composite 技能提供 graph（节点 DAG + 检查点）。语义校验（循环节点可达、检查点合法性、语义化版本等）以 IF-S01 validate_skill 为准，本 schema 仅做结构约束。",
+  "type": "object",
+  "required": ["schema_version", "skill_id", "name", "version", "kind"],
+  "properties": {
+    "schema_version": {"const": "1.0"},
+    "skill_id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*\\.[a-z][a-z0-9_]*$",
+      "examples": ["file.archive_by_date", "fs.move_file", "app.launch"]
+    },
+    "name": {"type": "string", "minLength": 1},
+    "version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"},
+    "kind": {"enum": ["base", "composite"]},
+    "params": {
+      "type": "array",
+      "items": {"$ref": "#/definitions/ParamSpec"}
+    },
+    "preconditions": {
+      "type": "array",
+      "items": {"$ref": "#/definitions/Condition"}
+    },
+    "actions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["type"],
+        "properties": {"type": {"type": "string", "minLength": 1}}
+      }
+    },
+    "graph": {"$ref": "#/definitions/Graph"},
+    "postconditions": {
+      "type": "array",
+      "items": {"$ref": "#/definitions/Condition"}
+    },
+    "recovery": {"$ref": "#/definitions/Recovery"},
+    "meta": {
+      "type": "object",
+      "properties": {
+        "scenes": {
+          "type": "array",
+          "items": {"enum": ["file_management", "office_doc"]}
+        },
+        "tags": {"type": "array", "items": {"type": "string"}},
+        "author": {"type": "string"},
+        "description": {"type": "string"}
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"kind": {"const": "base"}}, "required": ["kind"]},
+      "then": {"required": ["actions"], "properties": {"actions": {"minItems": 1}}}
+    },
+    {
+      "if": {"properties": {"kind": {"const": "composite"}}, "required": ["kind"]},
+      "then": {"required": ["graph"]}
+    }
+  ],
+  "definitions": {
+    "ParamSpec": {
+      "type": "object",
+      "required": ["name", "type"],
+      "properties": {
+        "name": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"},
+        "type": {"enum": ["path", "int", "enum", "string", "bool"]},
+        "required": {"type": "boolean", "default": false},
+        "default": {},
+        "options": {"type": "array", "items": {"type": "string"}},
+        "min": {"type": "number"},
+        "max": {"type": "number"},
+        "description": {"type": "string"}
+      }
+    },
+    "Condition": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": {"type": "string", "minLength": 1},
+        "param": {"type": "string"}
+      }
+    },
+    "Graph": {
+      "type": "object",
+      "required": ["nodes", "edges", "checkpoints"],
+      "properties": {
+        "nodes": {
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "type": "object",
+            "required": ["id", "skill"],
+            "properties": {
+              "id": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"},
+              "skill": {"type": "string", "minLength": 1},
+              "params": {"type": "object"},
+              "description": {"type": "string"}
+            }
+          }
+        },
+        "edges": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["from", "to"],
+            "properties": {
+              "from": {"type": "string"},
+              "to": {"type": "string"},
+              "loop": {"type": "boolean", "default": false},
+              "condition": {"type": "string"}
+            }
+          }
+        },
+        "checkpoints": {
+          "type": "array",
+          "minItems": 2,
+          "items": {"type": "string", "pattern": "^before:[A-Za-z_][A-Za-z0-9_]*$"}
+        }
+      }
+    },
+    "Recovery": {
+      "type": "object",
+      "properties": {
+        "retry": {
+          "type": "object",
+          "properties": {
+            "max": {"type": "integer", "minimum": 0, "maximum": 10},
+            "backoff_s": {"type": "number", "minimum": 0}
+          }
+        },
+        "fallback": {
+          "type": "array",
+          "items": {"enum": ["vision_locate", "coordinate_locate", "vision", "coordinate"]}
+        },
+        "checkpoint_restore": {"type": "boolean", "default": true}
+      }
+    }
+  }
+}

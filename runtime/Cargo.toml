@@ -1,0 +1,40 @@
+[package]
+name = "cuaskill-runtime"
+version = "0.1.0"
+edition = "2021"
+description = "CUA-Skill 运行时：技能库、状态机、检查点与 MCP 桌面控制服务器（Rust 侧）"
+license = "MIT"
+
+[lib]
+name = "cuaskill_runtime"
+path = "src/lib.rs"
+
+[[bin]]
+name = "cuaskill"
+path = "src/main.rs"
+
+[dependencies]
+# ——《5_技术规范文档》§2.1 依赖白名单——
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "io-std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+tracing = "0.1"
+thiserror = "1"
+# 白名单外新增依赖（入变更台账 / 见 docs/ARCHITECTURE.md「依赖台账」）：
+#   sha2 —— skill_versions.checksum 需 SHA-256（2-4 数据库说明书 §3.1）
+sha2 = "0.10"
+
+# 白名单内、按里程碑接入（默认不启用，版本冻结后再打开）：
+# tracing-opentelemetry = { version = "0.28", optional = true }
+# rmcp = { version = "0.5", optional = true }
+
+[features]
+default = []
+# otel = ["dep:tracing-opentelemetry"]
+# rmcp-server = ["dep:rmcp"]
+
+# tokio（MCP stdio 异步循环）与 tracing（日志）是《5_技术规范》§2.1 白名单依赖，
+# 骨架阶段尚未接入，保留在 Cargo.toml 中，S1 启用；此处放行“未使用依赖”告警。
+[lints.cargo]
+unused_dependencies = "allow"

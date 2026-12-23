@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Rust
+runtime/target/
+**/*.rs.bk
+
+# 运行期产物（目录本身用 .gitkeep 保留）
+screenshots/*
+!screenshots/.gitkeep
+checkpoints/*
+!checkpoints/.gitkeep
+backups/*
+!backups/.gitkeep
+failure_samples/*
+!failure_samples/.gitkeep
+
+# SQLite 运行时附属文件
+*.db-wal
+*.db-shm
+*.db-journal
+
+# 本地环境
+.env
+.idea/
+.vscode/

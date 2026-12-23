@@ -1,0 +1,41 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://cuaskill.local/schemas/error-envelope.schema.json",
+  "title": "CUA-Skill 统一错误信封（《2-2》§10）",
+  "description": "所有内部接口 / MCP 工具 / 感知层的错误统一形态：{\"error\":{\"code\",\"message\",\"retryable\",\"detail\"}}。code 取值以《2-2》§10 的 14 项冻结总表为准；INTERNAL_ERROR 仅是实现层兜底，不属于对外契约。",
+  "type": "object",
+  "required": ["error"],
+  "additionalProperties": false,
+  "properties": {
+    "error": {
+      "type": "object",
+      "required": ["code", "message", "retryable"],
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "type": "string",
+          "enum": [
+            "CAPTURE_FAILED",
+            "WINDOW_NOT_FOUND",
+            "UIA_COM_ERROR",
+            "ELEMENT_NOT_FOUND",
+            "AMBIGUOUS_MATCH",
+            "VISION_TIMEOUT",
+            "VISION_BUDGET_EXHAUSTED",
+            "INVALID_ARGUMENTS",
+            "DUPLICATE_VERSION",
+            "PLAN_FAILED",
+            "NODE_TIMEOUT",
+            "CHECKPOINT_CONFLICT",
+            "BUDGET_EXHAUSTED",
+            "TOOL_NOT_FOUND",
+            "INTERNAL_ERROR"
+          ]
+        },
+        "message": {"type": "string", "minLength": 1},
+        "retryable": {"type": "boolean"},
+        "detail": {}
+      }
+    }
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "schema_version": "1.0",
+  "skill_id": "fs.move_file",
+  "name": "移动文件",
+  "version": "1.0.0",
+  "kind": "base",
+  "params": [
+    {"name": "src", "type": "path", "required": true, "description": "源文件路径"},
+    {"name": "dst", "type": "path", "required": true, "description": "目标路径（必须是文件路径）"},
+    {"name": "overwrite", "type": "bool", "required": false, "default": false, "description": "目标已存在时是否覆盖"}
+  ],
+  "preconditions": [
+    {"type": "file_exists", "param": "src"}
+  ],
+  "actions": [
+    {"type": "move_file", "src": "$src", "dst": "$dst", "overwrite": "$overwrite"}
+  ],
+  "postconditions": [
+    {"type": "file_moved", "param": "src"}
+  ],
+  "recovery": {"retry": {"max": 1, "backoff_s": 0.5}, "fallback": [], "checkpoint_restore": false},
+  "meta": {
+    "scenes": ["file_management"],
+    "tags": ["fs", "file", "move"],
+    "description": "把文件移动到目标位置（可选覆盖已有文件）"
+  }
+}

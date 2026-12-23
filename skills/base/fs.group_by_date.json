@@ -1,0 +1,22 @@
+{
+  "schema_version": "1.0",
+  "skill_id": "fs.group_by_date",
+  "name": "按日期分组",
+  "version": "1.0.0",
+  "kind": "base",
+  "params": [
+    {"name": "field", "type": "enum", "options": ["modified", "created"], "default": "modified", "description": "分组依据的时间字段"},
+    {"name": "format", "type": "string", "required": false, "default": "%Y-%m", "description": "strftime 格式，如 %Y-%m 得到 2026-09"}
+  ],
+  "preconditions": [],
+  "actions": [
+    {"type": "group_by_date", "items": "items", "field": "$field", "format": "$format", "output": "groups"}
+  ],
+  "postconditions": [],
+  "recovery": {"retry": {"max": 1, "backoff_s": 0.5}, "fallback": [], "checkpoint_restore": false},
+  "meta": {
+    "scenes": ["file_management"],
+    "tags": ["fs", "date", "group"],
+    "description": "按修改/创建日期把文件列表分组（分组键如 2026-09）；复合技能适配算子"
+  }
+}

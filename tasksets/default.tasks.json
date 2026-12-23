@@ -1,0 +1,146 @@
+{
+  "set_id": "default",
+  "version": "1.0.0",
+  "source": "self_made",
+  "description": "CUA-Skill 自建最小任务集（骨架样例；D7 冻结前可迭代，冻结后由触发器拒改）。expect_json 规则见 eval/judge.py 头部说明。",
+  "tasks": [
+    {
+      "task_id": "t-fm-001",
+      "scene": "file_management",
+      "min_steps": 8,
+      "description": "把 source_dir 下的文件按修改日期（YYYY-MM）归档到 target_dir 对应子目录，归档后源目录为空",
+      "params": {"source_dir": "$TEST_DIR/source", "target_dir": "$TEST_DIR/target"},
+      "expect_json": {
+        "schema_version": "1.0",
+        "assertions": [
+          {"op": "dir_exists", "path": "$target_dir"},
+          {"op": "file_count_ge", "path": "$target_dir", "value": 1},
+          {"op": "dir_empty", "path": "$source_dir"}
+        ]
+      }
+    },
+    {
+      "task_id": "t-fm-002",
+      "scene": "file_management",
+      "min_steps": 8,
+      "description": "按创建日期把 source_dir 下的文件归档到 target_dir",
+      "params": {"source_dir": "$TEST_DIR/source", "target_dir": "$TEST_DIR/target"},
+      "expect_json": {
+        "schema_version": "1.0",
+        "assertions": [
+          {"op": "dir_exists", "path": "$target_dir"},
+          {"op": "file_count_ge", "path": "$target_dir", "value": 1}
+        ]
+      }
+    },
+    {
+      "task_id": "t-fm-003",
+      "scene": "file_management",
+      "min_steps": 10,
+      "description": "长时序：先按日期归档全部文件，再清理 source_dir 下遗留的空子目录",
+      "params": {"source_dir": "$TEST_DIR/source", "target_dir": "$TEST_DIR/target"},
+      "expect_json": {
+        "schema_version": "1.0",
+        "assertions": [
+          {"op": "dir_exists", "path": "$target_dir"},
+          {"op": "dir_empty", "path": "$source_dir"}
+        ]
+      }
+    },
+    {
+      "task_id": "t-fm-004",
+      "scene": "file_management",
+      "min_steps": 4,
+      "description": "读取 source_dir 的文件清单并写入 source_dir/manifest.txt（每行一个文件名）",
+      "params": {"source_dir": "$TEST_DIR/source"},
+      "expect_json": {
+        "schema_version": "1.0",
+        "assertions": [
+          {"op": "file_exists", "path": "$source_dir/manifest.txt"},
+          {"op": "file_count_ge", "path": "$source_dir", "value": 1}
+        ]
+      }
+    },
+    {
+      "task_id": "t-fm-005",
+      "scene": "file_management",
+      "min_steps": 3,
+      "description": "把 source_dir/report.docx 移动到 target_dir/report.docx",
+      "params": {"source_dir": "$TEST_DIR/source", "target_dir": "$TEST_DIR/target"},
+      "expect_json": {
+        "schema_version": "1.0",
+        "assertions": [
+          {"op": "file_exists", "path": "$target_dir/report.docx"}
+        ]
+      }
+    },
+    {
+      "task_id": "t-fm-006",
+      "scene": "file_management",
+      "min_steps": 6,
+      "description": "把 source_dir 下所有 .txt 文件的文件名前缀加上 2026_ 后移到 target_dir",
+      "params": {"source_dir": "$TEST_DIR/source", "target_dir": "$TEST_DIR/target"},
+      "expect_json": {
+        "schema_version": "1.0",
+        "assertions": [
+          {"op": "dir_exists", "path": "$target_dir"},
+          {"op": "file_count_ge", "path": "$target_dir", "value": 1}
+        ]
+      }
+    },
+    {
+      "task_id": "t-od-001",
+      "scene": "office_doc",
+      "min_steps": 8,
+      "description": "打开记事本，输入会议纪要（含“会议纪要”标题），另存为 output/meeting_notes.txt",
+      "params": {"output": "$TEST_DIR/output"},
+      "expect_json": {
+        "schema_version": "1.0",
+        "assertions": [
+          {"op": "file_exists", "path": "$output/meeting_notes.txt"},
+          {"op": "text_contains", "path": "$output/meeting_notes.txt", "value": "会议纪要"}
+        ]
+      }
+    },
+    {
+      "task_id": "t-od-002",
+      "scene": "office_doc",
+      "min_steps": 6,
+      "description": "打开记事本，整理三条待办事项并保存为 output/todo.txt",
+      "params": {"output": "$TEST_DIR/output"},
+      "expect_json": {
+        "schema_version": "1.0",
+        "assertions": [
+          {"op": "file_exists", "path": "$output/todo.txt"}
+        ]
+      }
+    },
+    {
+      "task_id": "t-od-003",
+      "scene": "office_doc",
+      "min_steps": 4,
+      "description": "打开资源管理器并停留在 source_dir，界面显示该目录内容",
+      "params": {"source_dir": "$TEST_DIR/source"},
+      "expect_json": {
+        "schema_version": "1.0",
+        "assertions": [
+          {"op": "dir_exists", "path": "$source_dir"}
+        ]
+      }
+    },
+    {
+      "task_id": "t-od-004",
+      "scene": "office_doc",
+      "min_steps": 8,
+      "description": "长时序：打开指定文档，把关键词“旧值”全部替换为“新值”并保存为 output/keywords_replaced.txt",
+      "params": {"output": "$TEST_DIR/output"},
+      "expect_json": {
+        "schema_version": "1.0",
+        "assertions": [
+          {"op": "file_exists", "path": "$output/keywords_replaced.txt"},
+          {"op": "text_contains", "path": "$output/keywords_replaced.txt", "value": "新值"}
+        ]
+      }
+    }
+  ]
+}

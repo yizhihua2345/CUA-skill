@@ -1,0 +1,12 @@
+# CUA-Skill Python 依赖（《5_技术规范文档》§2.1 白名单 + 依赖台账补充）
+# 安装：pip install -r deploy/requirements.txt
+
+uiautomation>=2.0.18              # Windows UI Automation 封装（IF-P02）
+requests>=2.31                    # HTTP 客户端（预留；当前 vision 走标准库 urllib）
+pydantic>=2.7                     # 模型层（预留；当前 perception 用 dataclasses）
+opentelemetry-sdk>=1.25           # IF-T01 追踪
+opentelemetry-exporter-otlp>=1.25 # OTLP 导出（可选）
+pytest>=8.0                       # 测试
+
+# 白名单外新增（理由入依赖台账，见 docs/ARCHITECTURE.md）：
+Pillow>=10.0                      # IF-P01 截图（ImageGrab）

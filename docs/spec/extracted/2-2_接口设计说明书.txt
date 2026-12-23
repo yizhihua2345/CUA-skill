@@ -1,0 +1,464 @@
+# 2-2 接口设计说明书
+
+CUA-Skill：桌面计算机使用智能体技能库
+
+接口设计说明书（Interface Design Specification）
+
+| 项目要素 | 内容 |
+| --- | --- |
+| 文档编号 | IDS-CUASKILL-001 |
+| 文档版本 | V1.1（D2 冻结基线，后续变更入台账） |
+| 编制角色 | 架构师（项目经理复核） |
+| 编制日期 | 2026年12月23日 |
+| 冻结说明 | 接口于 D2 冻结；冻结后变更须评估对评测与复现的影响 |
+
+## 1. 概述
+
+### 1.1 接口分类
+
+本系统的接口分为四类：
+
+| 类别 | 接口 | 方向 | 载体 |
+| --- | --- | --- | --- |
+| 内部模块接口 | 感知接口、技能库接口、编排接口、恢复接口、评测接口、观测接口 | 模块间调用 | Python 函数 / Rust trait，JSON 消息 |
+| 外部系统接口 | Windows UI Automation、Qwen-VL（Ollama）、云视觉 API、文件系统 | 出站调用 | COM API / HTTP / 文件系统 |
+| 对外协议接口 | MCP 桌面控制服务器（tools/resources） | 入站调用 | MCP over stdio |
+| 数据接口 | SQLite 数据库访问、追踪导出文件 | 双向 | SQL / JSON/CSV |
+
+### 1.2 通用约定
+
+• 消息格式：内部消息与对外数据一律 JSON（UTF-8）；时间戳统一为 ISO 8601 带时区（Asia/Shanghai）。
+
+• 标识：任务 ID（task_id）、执行 ID（execution_id）、节点 ID（node_id）、技能 ID（skill_id + version）、追踪 ID（trace_id/span_id）贯穿全链路。
+
+• 错误信封：所有结构化返回采用统一错误对象：`{"error": {"code": "...", "message": "...", "retryable": true/false, "detail": {...}}}`。
+
+• 幂等性：只读操作（读树、截图、检索）天然幂等；写操作（文件移动）以"检查点 + 幂等键（task_id + node_id + attempt）"保证重试安全。
+
+• 版本策略：消息模式带 `schema_version` 字段；破坏性变更升主版本并保留旧版本适配器一个评测周期。
+
+• 脱敏：日志与导出中路径做可配置脱敏；不含凭据。
+
+### 1.3 接口清单总表
+
+| 接口编号 | 名称 | 提供方 | 消费方 | 形态 |
+| --- | --- | --- | --- | --- |
+| IF-P01 | 截图采集接口 | 感知模块 | 编排/评测/视觉 | 函数 capture(region) |
+| IF-P02 | 可访问性树接口 | 感知模块 | 定位/状态识别 | 函数 get_tree(window) |
+| IF-P03 | 元素定位接口 | 感知模块 | 编排执行 | 函数 locate(query) |
+| IF-P04 | 视觉理解接口 | 感知模块（模型适配） | 定位兜底 | 函数 describe(image, prompt) |
+| IF-P05 | 状态识别接口 | 感知模块 | 恢复模块 | 函数 recognize_state(ctx) |
+| IF-S01 | 技能校验接口 | 技能库 | 注册/实例化 | 函数 validate_skill(json) |
+| IF-S02 | 技能注册接口 | 技能库 | 部署脚本/作者 | 函数 register_skill(json) |
+| IF-S03 | 技能检索接口 | 技能库 | 规划器 | 函数 search(query) |
+| IF-S04 | 技能实例化接口 | 技能库 | 编排执行 | 函数 instantiate(skill_id, params) |
+| IF-O01 | 任务解析接口 | 编排模块 | 入口（CLI/MCP） | 函数 parse_task(text) |
+| IF-O02 | 规划接口 | 编排模块 | 执行器 | 函数 plan(task) -> graph |
+| IF-O03 | 执行接口 | 编排模块 | 状态机 | 函数 execute(graph, ctx) |
+| IF-O04 | 检查点接口 | 编排模块 | 恢复模块 | 函数 save_checkpoint / restore |
+| IF-R01 | 恢复决策接口 | 恢复模块 | 状态机 | 函数 decide_recovery(event) |
+| IF-E01 | 评测运行接口 | 评测模块 | CLI/脚本 | 函数 run_eval(taskset, config) |
+| IF-E02 | 统计接口 | 评测模块 | 报告 | 函数 compute_metrics(results) |
+| IF-T01 | 追踪上报接口 | 观测模块 | 全模块 | OTel span API |
+| IF-M01 | MCP 协议接口 | MCP 服务器 | 外部智能体 | MCP stdio |
+
+## 2. 感知模块接口
+
+### 2.1 IF-P01 截图采集接口
+
+capture(region: "full" | {x,y,w,h}) -> {
+
+"path": "screenshots/<task_id>/<seq>.png",
+
+"timestamp": "2026-12-24T09:30:00+08:00",
+
+"resolution": [1920, 1080],
+
+"seq": 12
+
+}
+
+约定：截图按任务内序号编号；文件名含 task_id 便于追溯；采集失败返回错误码 `CAPTURE_FAILED`，不抛异常中断执行器。
+
+### 2.2 IF-P02 可访问性树接口
+
+get_tree(window: {hwnd | title}) -> {
+
+"root": {
+
+"name": "文件资源管理器",
+
+"control_type": "Window",
+
+"bbox": [0, 0, 1920, 1080],
+
+"children": [ { "name": "下载", "control_type": "ListItem",
+
+"bbox": [120, 300, 260, 340],
+
+"enabled": true, "children": [] } ]
+
+},
+
+"truncated": false,
+
+"fetched_at": "..."
+
+}
+
+约定：默认按需展开（lazy），深度参数 `max_depth` 缺省 6；大树截断时置 `truncated: true` 并支持 `expand(node_path)` 二次调用。错误码：`WINDOW_NOT_FOUND`、`UIA_COM_ERROR`。
+
+### 2.3 IF-P03 元素定位接口
+
+locate(query: {
+
+"name": "下载",
+
+"control_type": "ListItem",
+
+"container": "文件列表区域",
+
+"strategy": "uia_first"
+
+}) -> {
+
+"method": "uia",            // uia | vision | coordinate
+
+"confidence": 0.93,
+
+"bbox": [120, 300, 260, 340],
+
+"element_ref": "uia://hwnd/6291",
+
+"elapsed_ms": 180
+
+}
+
+约定：`strategy` 缺省 `uia_first`（UIA 失败自动转 vision，再转 coordinate，每次切换记录事件）；`confidence` 低于 0.6 视为定位存疑，触发状态复核。错误码：`ELEMENT_NOT_FOUND`、`AMBIGUOUS_MATCH`（返回候选列表）。
+
+### 2.4 IF-P04 视觉理解接口
+
+describe(image_path, prompt_template, options: {timeout_s: 15, budget_left: 3}) -> {
+
+"candidates": [ {"label": "确定按钮", "bbox": [900, 500, 980, 530], "confidence": 0.81} ],
+
+"summary": "弹出对话框，询问是否覆盖文件",
+
+"model": "qwen2.5-vl-7b-int4",
+
+"elapsed_ms": 6200,
+
+"tokens": 812
+
+}
+
+约定：提示词模板固定（定位意图 + 界面截图 + 输出 JSON 约束）；超时或预算耗尽返回错误码 `VISION_TIMEOUT` / `VISION_BUDGET_EXHAUSTED`，执行器降级到坐标兜底；调用计数写入预算表。
+
+### 2.5 IF-P05 状态识别接口
+
+recognize_state(ctx: {tree, screenshot?}) -> {
+
+"state_tags": ["modal_dialog_open", "target_window_focused"],
+
+"dialog": {"title": "确认删除", "buttons": ["是", "否"]},
+
+"detected_at": "..."
+
+}
+
+约定：状态标签集合为封闭枚举（modal_dialog_open、window_focus_lost、element_missing、element_appeared、input_enabled、input_disabled、task_window_closed 等），新增标签须升 schema 版本。
+
+## 3. 技能库接口
+
+### 3.1 技能节点模式（SkillNode Schema）
+
+{
+
+"schema_version": "1.0",
+
+"skill_id": "file.archive_by_date",
+
+"name": "按日期归档文件夹",
+
+"version": "1.2.0",
+
+"kind": "composite",          // base | composite
+
+"params": [
+
+{"name": "source_dir", "type": "path", "required": true},
+
+{"name": "target_dir", "type": "path", "required": true},
+
+{"name": "date_field", "type": "enum", "options": ["modified", "created"], "default": "modified"},
+
+{"name": "max_files", "type": "int", "default": 500, "min": 1, "max": 5000}
+
+],
+
+"preconditions": [
+
+{"type": "dir_exists", "param": "source_dir"},
+
+{"type": "no_modal_dialog"}
+
+],
+
+"graph": {
+
+"nodes": [
+
+{"id": "n1", "skill": "fs.list_dir", "params": {"dir": "$source_dir"}},
+
+{"id": "n2", "skill": "fs.group_by_date", "params": {"field": "$date_field"}},
+
+{"id": "n3", "skill": "fs.ensure_dir", "params": {"path": "$target_dir/$date"}},
+
+{"id": "n4", "skill": "fs.move_file", "params": {"src": "$item.path", "dst": "$target_dir/$date/"}}
+
+],
+
+"edges": [
+
+{"from": "n1", "to": "n2"}, {"from": "n2", "to": "n3"},
+
+{"from": "n3", "to": "n4", "loop": true}
+
+],
+
+"checkpoints": ["before:n3", "before:n4"]
+
+},
+
+"postconditions": [
+
+{"type": "dir_exists", "param": "target_dir"},
+
+{"type": "source_dir_empty_or_reduced", "param": "source_dir"}
+
+],
+
+"recovery": {
+
+"retry": {"max": 3, "backoff_s": 2},
+
+"fallback": ["vision_locate", "coordinate_locate"],
+
+"checkpoint_restore": true
+
+},
+
+"meta": {"scenes": ["file_management"], "tags": ["archive", "date"], "author": "team"}
+
+}
+
+约定：参数引用以 `$param` 表示；循环节点（loop）用于逐项处理；检查点以 `before:<node>` 声明；`kind=base` 的技能 graph 为动作序列而非子图。
+
+### 3.2 IF-S01 技能校验接口
+
+`validate_skill(json) -> {"ok": true} | {"ok": false, "errors": [{"field": "params[2].type", "message": "枚举缺少 options"}]}`
+
+校验项：必填字段、参数类型与边界、条件表达式语法、循环节点可达性、检查点位置合法性、版本格式（语义化版本）。
+
+### 3.3 IF-S02 技能注册接口
+
+`register_skill(json) -> {"skill_id": "...", "version": "1.2.0", "registered_at": "..."}`
+
+约定：同 ID 同版本重复注册拒绝（错误码 `DUPLICATE_VERSION`）；注册在单事务内完成；注册成功即触发向量嵌入更新（供 IF-S03 检索）。
+
+### 3.4 IF-S03 技能检索接口
+
+`search(query, top_k: 5) -> {"results": [{"skill_id": "...", "name": "...", "score": 0.87, "kind": "composite"}]}`
+
+约定：关键词（标签/名称）与向量相似度混合打分；延迟低于 200ms；无结果返回空数组。
+
+### 3.5 IF-S04 技能实例化接口
+
+`instantiate(skill_id, version?, params) -> {"plan": {...}, "errors": [...]}`
+
+约定：参数校验失败返回字段级错误；实例化产物是带具体值的执行计划，供 IF-O03 直接执行；实例化不触碰文件系统（纯计算）。
+
+## 4. 编排执行接口
+
+### 4.1 IF-O01 任务解析接口
+
+`parse_task(text) -> {"task_id": "...", "scene": "file_management", "intent": "archive_by_date", "params": {...}} | {"clarify": "请指明归档目标目录"}`
+
+### 4.2 IF-O02 规划接口
+
+`plan(task) -> {"task_id": "...", "graph": {...技能图...}, "estimated_steps": 12, "checkpoint_plan": [...]}`
+
+约定：规划失败（检索无候选）返回 `PLAN_FAILED` 并附候选建议；规划结果必须可被 IF-O03 无修改执行。
+
+### 4.3 IF-O03 执行接口
+
+`execute(graph, ctx) -> 事件流（回调/队列）`
+
+事件模式：
+
+{"event": "node_started", "task_id": "...", "node_id": "n3", "attempt": 1, "ts": "..."}
+
+{"event": "locate", "node_id": "n3", "method": "uia", "confidence": 0.93, "elapsed_ms": 180}
+
+{"event": "deviation", "node_id": "n3", "tag": "modal_dialog_open", "evidence": "screenshots/.../12.png"}
+
+{"event": "recovery", "node_id": "n3", "action": "retry", "attempt": 2}
+
+{"event": "checkpoint_saved", "node_id": "n4", "size_mb": 12.4}
+
+{"event": "node_finished", "node_id": "n4", "ok": true, "elapsed_ms": 2100}
+
+{"event": "task_finished", "task_id": "...", "ok": true, "total_ms": 41200}
+
+约定：事件同时写入 SQLite 轨迹表与 OpenTelemetry span；单节点默认超时 60 秒；事件流消费者（状态机、评测器、观测器）互不阻塞。
+
+### 4.4 IF-O04 检查点接口
+
+`save_checkpoint(task_id, node_id, payload) -> {"checkpoint_id": "...", "size_mb": 12.4}`
+
+`restore(checkpoint_id) -> {"ok": true, "restored_at": "..."}`
+
+约定：检查点含界面状态快照（前台窗口、焦点元素）与文件目录快照（仅隔离测试目录）；单任务检查点总量不超过 50MB，超限按最旧淘汰；restore 只作用于测试目录与界面状态，不触碰系统区域。
+
+## 5. 恢复模块接口
+
+### 5.1 IF-R01 恢复决策接口
+
+`decide_recovery(event) -> {"action": "retry" | "fallback_locate" | "checkpoint_restore" | "abort", "policy": {...}, "reason": "..."}`
+
+决策规则表：
+
+| 偏离类型 | 首选动作 | 次选动作 | 终止条件 |
+| --- | --- | --- | --- |
+| modal_dialog_open | 关闭对话框（定位按钮）后重试 | 检查点回退 | 重试 3 次耗尽 |
+| element_missing | 重新定位（vision 兜底） | 检查点回退 | 替代定位失败 |
+| window_focus_lost | 重新激活窗口后重试 | 检查点回退 | 重试 2 次耗尽 |
+| input_disabled | 等待状态恢复（最多 10 秒） | 重试 | 超时 |
+| task_window_closed | 重新启动应用 | abort 并留证 | 启动失败 |
+
+约定：决策纯函数（不执行动作），执行由状态机完成；每次决策记录 `reason` 供统计与避坑报告。
+
+## 6. MCP 协议接口
+
+### 6.1 传输与会话
+
+MCP 服务器以 stdio 传输运行，进程由部署脚本启动；会话状态含调用计数与预算（视觉调用上限、总步数上限）。initialize 握手返回服务器能力声明：
+
+{"capabilities": {"tools": {}, "resources": {}}, "serverInfo": {"name": "cuaskill-desktop", "version": "0.1.0"}}
+
+### 6.2 工具清单（tools/list）
+
+| 工具 | 描述 | 输入模式（要点） |
+| --- | --- | --- |
+| click | 点击界面元素 | target: {name/control_type/bbox}, strategy |
+| type_text | 向元素输入文本 | target, text, replace: bool |
+| launch_app | 启动预装应用 | app_name, wait_ready_s |
+| read_tree | 读取可访问性树 | window, max_depth |
+| capture_screen | 截图 | region |
+| organize_folder | 归档整理（复合技能入口） | source_dir, target_dir, date_field |
+| skill_list | 列出技能库 | scene?, kind? |
+| skill_run | 运行指定技能 | skill_id, version?, params |
+
+### 6.3 调用约定（tools/call）
+
+请求: {"tool": "organize_folder", "arguments": {"source_dir": "D:/test/downloads", "target_dir": "D:/test/archive", "date_field": "modified"}}
+
+成功: {"content": [{"type": "text", "text": "archived 42 files into 9 date folders"}], "isError": false}
+
+失败: {"content": [{"type": "text", "text": "target_dir 不可写"}], "isError": true}
+
+错误码约定：`INVALID_ARGUMENTS`、`TOOL_NOT_FOUND`、`BUDGET_EXHAUSTED`、`UIA_ERROR`、`VISION_TIMEOUT`、`CHECKPOINT_CONFLICT`。只读工具幂等；写工具以幂等键防重放。
+
+### 6.4 资源（resources/list 与 read）
+
+| 资源 URI | 内容 |
+| --- | --- |
+| cuaskill://skills | 技能库清单（ID、名称、版本、场景） |
+| cuaskill://tasksets | 任务集清单与版本 |
+| cuaskill://eval/latest | 最近一轮评测指标摘要 |
+| cuaskill://failures/recent | 最近失败样本分类摘要 |
+
+资源只读；内容不含凭据与完整路径（脱敏）。
+
+## 7. 模型接口（Qwen-VL / Ollama）
+
+• 本地：Ollama OpenAI 兼容端点 `http://127.0.0.1:11434/v1/chat/completions`，模型 `qwen2.5-vl-7b-int4`（量化），请求含图像（base64）与提示词模板，`response_format` 约束为 JSON。
+
+• 云备份：同一消息模式，端点与密钥由配置注入；启用条件为本地超时率超阈值且预算未耗尽；云调用单独计数并设上限（预算总额内）。
+
+• 提示词模板版本化：模板文件带版本号，变更入台账；模板变更需重跑视觉兜底回归样例。
+
+## 8. 数据接口（SQLite）
+
+访问层约定：单一写连接（串行化写避免锁冲突），多读连接；所有写操作在事务内；表结构见《2-4 数据库说明书》。接口形态（Rust 侧 repository trait / Python 侧 DAO）：
+
+• `skills` / `skill_versions`：注册、版本查询
+
+• `tasks` / `taskset_versions`：任务集冻结与版本
+
+• `executions` / `node_events` / `locate_events`：轨迹与定位事件
+
+• `checkpoints`：检查点元数据（大载荷落文件，库内存路径与摘要）
+
+• `eval_runs` / `eval_results` / `metrics_snapshots`：评测轮次与指标
+
+• `failure_samples`：失败样本索引
+
+• `embeddings`：技能/任务描述向量
+
+• `budget_ledger`：视觉调用与云支出计数
+
+## 9. 观测接口（OpenTelemetry）
+
+• Span 命名规范：`task.parse`、`task.plan`、`node.execute`、`locate.uia`、`locate.vision`、`locate.coordinate`、`recovery.decide`、`checkpoint.save`、`checkpoint.restore`、`eval.run`。
+
+• 属性约定：task_id、node_id、skill_id、method、confidence、elapsed_ms、attempt、error.code 作为标准属性键。
+
+• 导出：本地 JSON（评测与报告用）为主；OTLP 收集器为可选；追踪与日志以 trace_id 关联。
+
+## 10. 错误码总表
+
+| 错误码 | 含义 | 可重试 | 典型处置 |
+| --- | --- | --- | --- |
+| CAPTURE_FAILED | 截图失败 | 是 | 重采一次后上报 |
+| WINDOW_NOT_FOUND | 目标窗口不存在 | 是 | 重新激活/启动应用 |
+| UIA_COM_ERROR | UIA 调用异常 | 是 | 重试后降级视觉 |
+| ELEMENT_NOT_FOUND | 元素未找到 | 是 | 视觉/坐标兜底 |
+| AMBIGUOUS_MATCH | 多候选匹配 | 否 | 返回候选请上层选择 |
+| VISION_TIMEOUT | 视觉调用超时 | 是 | 坐标兜底 |
+| VISION_BUDGET_EXHAUSTED | 视觉预算耗尽 | 否 | 降级或中止 |
+| INVALID_ARGUMENTS | 参数非法 | 否 | 字段级报错 |
+| DUPLICATE_VERSION | 技能版本重复 | 否 | 升版本 |
+| PLAN_FAILED | 规划失败 | 否 | 候选建议/澄清 |
+| NODE_TIMEOUT | 节点执行超时 | 是 | 恢复分支 |
+| CHECKPOINT_CONFLICT | 检查点冲突/超限 | 否 | 淘汰最旧或中止 |
+| BUDGET_EXHAUSTED | 会话预算耗尽 | 否 | 拒绝调用并提示 |
+| TOOL_NOT_FOUND | MCP 工具不存在 | 否 | 返回工具清单 |
+
+## 11. 接口时序（文字描述）
+
+典型执行时序（归档任务）：入口 → IF-O01 解析 → IF-S03 检索 → IF-S04 实例化 → IF-O02 规划 → IF-O03 执行（循环：IF-P02 取树 → IF-P03 定位 → 动作 → IF-P05 状态复核）→ 偏离时 IF-R01 决策 → IF-O04 回退 → 完成 → IF-T01 上报 → IF-E02 统计。MCP 路径：外部智能体 → IF-M01 initialize → tools/list → tools/call → 映射到 IF-O03 或感知接口 → 结构化返回。
+
+## 12. 接口版本与兼容性
+
+• 所有 JSON 模式带 `schema_version`；接收方对未知字段容忍（忽略而非报错）。
+
+• 破坏性变更流程：提案 → 影响评估（评测口径、复现脚本）→ 双版本适配一个评测周期 → 切换 → 旧版退役。
+
+• 冻结纪律：D2 冻结内部接口形态与 MCP 工具清单；D7 冻结任务集与评测口径接口；冻结后仅允许新增（向后兼容）不允许删改。
+
+文档结束。 本说明书覆盖 18 个内部接口、8 个 MCP 工具、4 类资源、模型接口与观测接口，以及统一错误码与版本策略，作为编码与联调的接口基线。
+
+## 13. 接口一致性与联调测试约定
+
+| 测试项 | 方法 | 通过标准 |
+| --- | --- | --- |
+| 模式校验 | 对每个 JSON 模式构造合法/非法样例 | 非法样例全部被字段级拒绝 |
+| MCP 一致性 | initialize / tools/list / tools/call 全路径冒烟 | 8 个工具均可被发现并调用 |
+| 错误码覆盖 | 对错误码总表逐项注入故障 | 每个错误码可稳定复现且语义正确 |
+| 幂等性 | 只读工具重复调用；写工具以幂等键重放 | 结果一致、无重复副作用 |
+| 事件流完整性 | 抽查 10 个任务的轨迹 | 事件与 span 一一对应、无丢失 |
+| 预算控制 | 构造预算耗尽场景 | 拒绝调用并返回剩余额度信息 |
+| 版本兼容 | 旧 schema_version 样例注入 | 未知字段被忽略、不崩溃 |
+
+联调顺序约定：先感知（IF-P01–P05）→ 技能库（IF-S01–S04）→ 编排（IF-O01–O04）→ 恢复（IF-R01）→ MCP（IF-M01）→ 观测（IF-T01），每步以上一步的真实数据为输入，避免桩代码掩盖接口问题。

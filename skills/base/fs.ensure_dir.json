@@ -1,0 +1,23 @@
+{
+  "schema_version": "1.0",
+  "skill_id": "fs.ensure_dir",
+  "name": "确保目录存在",
+  "version": "1.0.0",
+  "kind": "base",
+  "params": [
+    {"name": "path", "type": "path", "required": true, "description": "目录路径（可为含 $date 等占位符的模板串）"}
+  ],
+  "preconditions": [],
+  "actions": [
+    {"type": "ensure_dir", "path": "$path"}
+  ],
+  "postconditions": [
+    {"type": "dir_exists", "param": "path"}
+  ],
+  "recovery": {"retry": {"max": 1, "backoff_s": 0.5}, "fallback": [], "checkpoint_restore": false},
+  "meta": {
+    "scenes": ["file_management"],
+    "tags": ["fs", "dir"],
+    "description": "目录不存在则创建（含父级）；复合技能适配算子"
+  }
+}

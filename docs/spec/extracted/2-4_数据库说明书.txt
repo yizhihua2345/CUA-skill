@@ -1,0 +1,424 @@
+# 2-4 数据库说明书
+
+CUA-Skill：桌面计算机使用智能体技能库
+
+数据库说明书（Database Specification）
+
+| 项目要素 | 内容 |
+| --- | --- |
+| 文档编号 | DBS-CUASKILL-001 |
+| 文档版本 | V1.0 |
+| 编制角色 | 后端工程师（架构师复核） |
+| 编制日期 | 2026年12月24日 |
+| 数据库 | SQLite（单文件库 cuaskill.db） |
+
+## 1. 选型说明
+
+| 候选 | 优点 | 缺点 | 结论 |
+| --- | --- | --- | --- |
+| SQLite | 零部署、单文件、事务完整、Python/Rust 双端原生支持、便于随 VM 镜像分发与复现 | 并发写弱、无网络访问 | 选用 |
+| PostgreSQL/MySQL | 并发与治理成熟 | 需要服务进程与端口，违背"标准 VM 一键复现"约束 | 弃用 |
+| 纯 JSON 文件 | 简单 | 无事务、无索引、评测统计易出错 | 弃用 |
+| Qdrant/Chroma 向量库 | 向量检索强 | 额外服务进程，超出两周项目运维能力 | 弃用，改用 SQLite 内嵌向量表 |
+
+选择 SQLite 的理由：项目核心约束是"在教师统一分发的标准 VM 内一键复现"，SQLite 随部署脚本初始化单文件数据库即可，无服务进程、无端口、无凭据；评测数据量（数百任务 × 数十事件）远在 SQLite 能力范围内。写路径串行化（单写连接）规避锁冲突；向量检索用内嵌 embeddings 表 + 余弦相似度计算满足技能检索需求。
+
+连接约定：单写连接（WAL 模式）+ 多读连接；所有写操作在事务内；数据库文件位于部署目录 `data/cuaskill.db`，随交付物打包。
+
+## 2. 库表总览
+
+| 表 | 用途 | 预估行数量级 |
+| --- | --- | --- |
+| skill_versions | 技能定义与版本 | 百级 |
+| tasks / taskset_versions | 评测任务集与冻结版本 | 百级 |
+| executions | 任务执行主记录 | 千级（3 轮评测 × 任务数） |
+| node_events | 节点执行事件 | 万级 |
+| locate_events | 定位事件（来源/置信度/耗时） | 万级 |
+| checkpoints | 检查点元数据 | 千级 |
+| eval_runs / eval_results | 评测轮次与逐任务结果 | 千级 |
+| metrics_snapshots | 指标快照 | 十级 |
+| failure_samples | 失败样本索引 | 百级 |
+| embeddings | 技能/任务描述向量 | 百级 |
+| budget_ledger | 视觉调用与云支出计数 | 千级 |
+| change_log | 需求/接口变更台账 | 十级 |
+
+## 3. 表结构与 DDL
+
+### 3.1 技能表
+
+CREATE TABLE skill_versions (
+
+skill_id     TEXT NOT NULL,
+
+version      TEXT NOT NULL,            -- 语义化版本 1.2.0
+
+kind         TEXT NOT NULL CHECK(kind IN ('base','composite')),
+
+name         TEXT NOT NULL,
+
+scenes       TEXT NOT NULL,            -- JSON 数组
+
+tags         TEXT NOT NULL,            -- JSON 数组
+
+definition   TEXT NOT NULL,            -- SkillNode JSON 全文
+
+checksum     TEXT NOT NULL,
+
+registered_at TEXT NOT NULL,
+
+PRIMARY KEY (skill_id, version)
+
+);
+
+CREATE INDEX idx_skill_kind ON skill_versions(kind);
+
+CREATE INDEX idx_skill_registered ON skill_versions(registered_at);
+
+数据字典（节选）：`definition` 为完整 SkillNode JSON（见 2-2 §3.1）；`checksum` 为 SHA-256，用于复现时校验技能未被篡改；同 ID 同版本重复注册由主键拒绝（对应错误码 DUPLICATE_VERSION）。
+
+### 3.2 任务集与任务表
+
+CREATE TABLE taskset_versions (
+
+set_id      TEXT NOT NULL,
+
+version     TEXT NOT NULL,
+
+source      TEXT NOT NULL,             -- waa_subset | self_made
+
+frozen_at   TEXT,                      -- D7 冻结时间，NULL 表示未冻结
+
+PRIMARY KEY (set_id, version)
+
+);
+
+CREATE TABLE tasks (
+
+task_id      TEXT PRIMARY KEY,
+
+set_id       TEXT NOT NULL,
+
+set_version  TEXT NOT NULL,
+
+scene        TEXT NOT NULL,            -- file_management | office_doc
+
+min_steps    INTEGER NOT NULL,         -- 长时序判定用（>=8）
+
+description  TEXT NOT NULL,
+
+expect_json  TEXT NOT NULL,            -- 自动判定规则
+
+FOREIGN KEY (set_id, set_version) REFERENCES taskset_versions(set_id, set_version)
+
+);
+
+CREATE INDEX idx_tasks_scene ON tasks(scene);
+
+冻结规则：`frozen_at` 非空后，应用层拒绝对该版本任务的 INSERT/UPDATE/DELETE（触发器实现）。
+
+### 3.3 执行与事件表
+
+CREATE TABLE executions (
+
+execution_id  TEXT PRIMARY KEY,
+
+task_id       TEXT NOT NULL,
+
+taskset_version TEXT NOT NULL,
+
+started_at    TEXT NOT NULL,
+
+finished_at   TEXT,
+
+ok            INTEGER,                 -- 0/1/NULL(进行中)
+
+total_ms      INTEGER,
+
+fail_reason   TEXT,                    -- 失败原因分类
+
+trace_id      TEXT NOT NULL,
+
+UNIQUE (task_id, taskset_version, started_at)
+
+);
+
+CREATE TABLE node_events (
+
+event_id      INTEGER PRIMARY KEY AUTOINCREMENT,
+
+execution_id  TEXT NOT NULL,
+
+node_id       TEXT NOT NULL,
+
+skill_id      TEXT NOT NULL,
+
+skill_version TEXT NOT NULL,
+
+event_type    TEXT NOT NULL,           -- node_started|node_finished|deviation|recovery|checkpoint_saved|...
+
+attempt       INTEGER NOT NULL DEFAULT 1,
+
+ok            INTEGER,
+
+elapsed_ms    INTEGER,
+
+ts            TEXT NOT NULL,
+
+payload       TEXT                     -- JSON 附加信息
+
+);
+
+CREATE INDEX idx_events_exec ON node_events(execution_id, ts);
+
+CREATE TABLE locate_events (
+
+event_id      INTEGER PRIMARY KEY AUTOINCREMENT,
+
+execution_id  TEXT NOT NULL,
+
+node_id       TEXT NOT NULL,
+
+method        TEXT NOT NULL CHECK(method IN ('uia','vision','coordinate')),
+
+confidence    REAL,
+
+elapsed_ms    INTEGER,
+
+success       INTEGER,
+
+ts            TEXT NOT NULL
+
+);
+
+CREATE INDEX idx_locate_method ON locate_events(method, success);
+
+定位来源分开统计（FR-E03）依赖 `locate_events.method`；视觉调用耗时与成功率单独统计即 `method='vision'` 子集。
+
+### 3.4 检查点表
+
+CREATE TABLE checkpoints (
+
+checkpoint_id TEXT PRIMARY KEY,
+
+execution_id  TEXT NOT NULL,
+
+node_id       TEXT NOT NULL,
+
+payload_path  TEXT NOT NULL,          -- 大载荷落文件，库存路径
+
+size_mb       REAL NOT NULL,
+
+created_at    TEXT NOT NULL,
+
+restored_at   TEXT
+
+);
+
+CREATE INDEX idx_ckpt_exec ON checkpoints(execution_id);
+
+淘汰策略：单执行检查点总量超过 50MB 时按 created_at 最旧淘汰（应用层执行，删除文件并置行）。
+
+### 3.5 评测表
+
+CREATE TABLE eval_runs (
+
+run_id        TEXT PRIMARY KEY,
+
+set_id        TEXT NOT NULL,
+
+set_version   TEXT NOT NULL,
+
+round_no      INTEGER NOT NULL,       -- 第几轮（>=3）
+
+started_at    TEXT NOT NULL,
+
+finished_at   TEXT,
+
+vm_snapshot   TEXT NOT NULL,          -- 镜像标识
+
+UNIQUE (set_id, set_version, round_no)
+
+);
+
+CREATE TABLE eval_results (
+
+run_id        TEXT NOT NULL,
+
+task_id       TEXT NOT NULL,
+
+execution_id  TEXT NOT NULL,
+
+ok            INTEGER NOT NULL,
+
+fail_reason   TEXT,
+
+PRIMARY KEY (run_id, task_id)
+
+);
+
+CREATE TABLE metrics_snapshots (
+
+run_id        TEXT PRIMARY KEY,
+
+metric_json   TEXT NOT NULL,          -- 含分子/分母原始计数
+
+generated_at  TEXT NOT NULL
+
+);
+
+`metric_json` 保存原始计数（如 {"task_success": {"num": 33, "den": 60}}），保证指标可复核（FR-E04）。
+
+### 3.6 失败样本、向量与预算表
+
+CREATE TABLE failure_samples (
+
+sample_id     TEXT PRIMARY KEY,
+
+execution_id  TEXT NOT NULL,
+
+task_id       TEXT NOT NULL,
+
+category      TEXT NOT NULL,          -- dialog|element_missing|timeout|locate_fail|...
+
+screenshot    TEXT NOT NULL,
+
+tree_snapshot TEXT,
+
+trace_path    TEXT NOT NULL,
+
+created_at    TEXT NOT NULL
+
+);
+
+CREATE INDEX idx_fail_cat ON failure_samples(category);
+
+CREATE TABLE embeddings (
+
+owner_id     TEXT NOT NULL,           -- skill_id 或 task_id
+
+owner_type   TEXT NOT NULL CHECK(owner_type IN ('skill','task')),
+
+model        TEXT NOT NULL,
+
+vector       BLOB NOT NULL,           -- float32 数组
+
+updated_at   TEXT NOT NULL,
+
+PRIMARY KEY (owner_id, owner_type, model)
+
+);
+
+CREATE TABLE budget_ledger (
+
+entry_id     INTEGER PRIMARY KEY AUTOINCREMENT,
+
+execution_id TEXT,
+
+kind         TEXT NOT NULL CHECK(kind IN ('vision_local','vision_cloud','tokens')),
+
+count        INTEGER NOT NULL,
+
+cost_cny     REAL NOT NULL DEFAULT 0,
+
+ts           TEXT NOT NULL
+
+);
+
+CREATE INDEX idx_budget_kind ON budget_ledger(kind, ts);
+
+CREATE TABLE change_log (
+
+change_id    TEXT PRIMARY KEY,
+
+artifact     TEXT NOT NULL,           -- 2-1 / 2-2 / 项目计划...
+
+summary      TEXT NOT NULL,
+
+kind         TEXT NOT NULL,           -- addition|reduction|correction
+
+decided_at   TEXT NOT NULL,
+
+decided_by   TEXT NOT NULL
+
+);
+
+## 4. 索引与查询约定
+
+• 高频查询：按 execution_id 拉轨迹（idx_events_exec）；按 method 统计定位（idx_locate_method）；按 scene 选题任务（idx_tasks_scene）；按 category 统计失败（idx_fail_cat）。
+
+• 统计查询一律走只读连接；评测统计 SQL 固化在评测脚本内，口径变更须过变更台账。
+
+• 向量检索：embeddings 表全表扫描 + 余弦相似度（技能/任务规模百级，性能足够），检索延迟目标低于 200ms（NFR-03）。
+
+## 5. 视图与报表支撑
+
+CREATE VIEW v_locate_stats AS
+
+SELECT method,
+
+COUNT(*) AS total,
+
+SUM(success) AS succeeded,
+
+ROUND(1.0 * SUM(success) / COUNT(*), 4) AS rate,
+
+AVG(elapsed_ms) AS avg_ms
+
+FROM locate_events GROUP BY method;
+
+CREATE VIEW v_skill_reuse AS
+
+SELECT skill_id,
+
+COUNT(DISTINCT execution_id) AS cross_task_reuse   -- 跨任务上下文去重
+
+FROM node_events
+
+WHERE event_type = 'node_finished' AND ok = 1
+
+GROUP BY skill_id;
+
+CREATE VIEW v_eval_round AS
+
+SELECT r.round_no, r.set_version,
+
+SUM(e.ok) AS succeeded, COUNT(*) AS total
+
+FROM eval_runs r JOIN eval_results e ON e.run_id = r.run_id
+
+GROUP BY r.round_no, r.set_version;
+
+`v_skill_reuse` 实现评审意见 6 的"跨任务上下文去重"口径（同一任务内重复调用不计入复用次数）。
+
+## 6. 完整性、事务与触发器
+
+• 外键：tasks → taskset_versions；node_events/locate_events/checkpoints/failure_samples → executions（应用层校验 + PRAGMA foreign_keys=ON）。
+
+• 事务：技能注册、评测结果批量写入、检查点淘汰均为单事务；失败回滚不留半条记录（FR-S02 验收点）。
+
+• 冻结触发器：taskset_versions.frozen_at 非空后拒绝任务改写。
+
+• 幂等：executions 表 UNIQUE(task_id, taskset_version, started_at) 防重放写入。
+
+## 7. 数据生命周期与备份
+
+| 阶段 | 动作 |
+| --- | --- |
+| D1–D2 | 部署脚本初始化库（PRAGMA journal_mode=WAL; foreign_keys=ON） |
+| D3 起 | 失败样本随评测全程入库（评审意见 3） |
+| D7 | 任务集冻结（frozen_at 写入，触发器生效） |
+| D7–D8 | 3 轮评测写入 eval_runs/eval_results/metrics_snapshots |
+| D9 | 干净 VM 复现：新库由脚本重建并导入技能/任务集，比对差异 |
+| 交付 | cuaskill.db 随交付物打包；评测期内数据全部保留，失败样本保留至课程结束 |
+
+备份策略：评测每轮结束后执行 `VACUUM` + 文件级备份（cuaskill.db → backups/round-N.db）；检查点大载荷文件不入备份（可再生）。回滚：VM 快照回滚时数据库随镜像恢复，测试目录数据以备份还原（NFR-05）。
+
+## 8. 性能预估
+
+• 写入：单任务约 30–80 条事件行，WAL 模式下单条插入毫秒级；3 轮评测总写入万级行，秒级完成。
+
+• 读取：轨迹查询（按 execution_id）走索引，毫秒级；统计视图全表聚合在万级行下秒级。
+
+• 存储：估算总量小于 200MB（含失败样本截图引用路径；截图文件独立存放并计入 50MB/任务检查点上限之外的评测留证存储）。
+
+文档结束。 本说明书给出 12 张表的完整 DDL、索引、视图、事务与冻结规则、数据生命周期与性能预估，与《2-2 接口设计说明书》§8 的数据接口一一对应。

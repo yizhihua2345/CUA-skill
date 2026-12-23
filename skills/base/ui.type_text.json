@@ -1,0 +1,24 @@
+{
+  "schema_version": "1.0",
+  "skill_id": "ui.type_text",
+  "name": "输入文本",
+  "version": "1.0.0",
+  "kind": "base",
+  "params": [
+    {"name": "text", "type": "string", "required": true, "description": "要输入的文本"},
+    {"name": "target_name", "type": "string", "required": false, "description": "可选：先点击的输入框控件 Name"},
+    {"name": "replace", "type": "bool", "required": false, "default": false, "description": "true 时先全选再覆盖输入"}
+  ],
+  "preconditions": [],
+  "actions": [
+    {"type": "maybe_click", "name": "$target_name"},
+    {"type": "type_text", "text": "$text", "replace": "$replace"}
+  ],
+  "postconditions": [],
+  "recovery": {"retry": {"max": 2, "backoff_s": 1}, "fallback": ["vision"], "checkpoint_restore": true},
+  "meta": {
+    "scenes": ["file_management", "office_doc"],
+    "tags": ["ui", "text", "input"],
+    "description": "向当前焦点或指定输入框输入文本"
+  }
+}
